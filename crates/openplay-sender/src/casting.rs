@@ -318,7 +318,9 @@ async fn run_airplay_pipeline(
         .await
         .map_err(|e| anyhow::anyhow!("AirPlay session start failed: {e}"))?;
 
-    match session.events().recv().await {
+    // Pairing and negotiation can take several round trips; Stop has to work
+    // while they run, not only once frames flow.
+    match recv_unless_stopped(session.events(), &stop_flag).await? {
         Some(AirPlayEvent::Ready) => info!("AirPlay session ready"),
         Some(AirPlayEvent::Ended(Some(e))) => {
             return Err(anyhow::anyhow!("AirPlay setup failed: {e}"));
@@ -851,6 +853,23 @@ async fn wait_for_session_accept(
     }
 }
 
+/// Waits for the next item on `rx`, checking `stop_flag` every 250 ms so Stop
+/// works while the other end is silent. `Err` means the user pressed Stop.
+async fn recv_unless_stopped<T>(
+    rx: &mut mpsc::Receiver<T>,
+    stop_flag: &AtomicBool,
+) -> anyhow::Result<Option<T>> {
+    loop {
+        if stop_flag.load(Ordering::Relaxed) {
+            return Err(anyhow::anyhow!("Casting stopped by user"));
+        }
+        tokio::select! {
+            item = rx.recv() => return Ok(item),
+            _ = tokio::time::sleep(std::time::Duration::from_millis(250)) => {}
+        }
+    }
+}
+
 /// Turns a rejection into something worth showing a person.
 fn describe_rejection(reason: &RejectReason) -> String {
     match reason {
@@ -1002,6 +1021,32 @@ fn sender_id() -> String {
 #[cfg(test)]
 mod openplay_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn stop_ends_a_wait_on_a_silent_session() {
+        let (_tx, mut rx) = mpsc::channel::<()>(1);
+        let stop = Arc::new(AtomicBool::new(false));
+        let setter = stop.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            setter.store(true, Ordering::Relaxed);
+        });
+        let waited = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            recv_unless_stopped(&mut rx, &stop),
+        )
+        .await
+        .expect("Stop did not end the wait");
+        assert!(waited.is_err());
+    }
+
+    #[tokio::test]
+    async fn an_event_is_returned_when_not_stopped() {
+        let (tx, mut rx) = mpsc::channel(1);
+        tx.send(7u8).await.unwrap();
+        let stop = AtomicBool::new(false);
+        assert_eq!(recv_unless_stopped(&mut rx, &stop).await.unwrap(), Some(7));
+    }
 
     #[test]
     fn a_configured_name_is_passed_through_unchanged() {

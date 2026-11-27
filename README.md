@@ -122,7 +122,7 @@ server has to call `WebRtcPeer::set_stun_server` before negotiating.
 
 | Protocol | Direction | Notes |
 |---|---|---|
-| AirPlay | Sender only, **untested against hardware** | Discovery, HTTP/plist session layer, TLV8, NTP, the mirror stream and HAP pairing are implemented. FairPlay will not be implemented, so receivers that require it (Apple TV 2nd/3rd gen) are rejected by design. Target: Apple TV, AirPlay 2 TVs, and compatible displays. See [#27](https://github.com/Developer1010x/openplay/issues/27) |
+| AirPlay | Sender only, **pairing confirmed, mirroring never seen working** | A Mac completes transient pairing and the encrypted control channel, then refuses mirroring without FairPlay. Discovery, HTTP/plist session layer, TLV8, NTP, the mirror stream and HAP pairing are implemented. FairPlay will not be implemented, so receivers that require it (Apple TV 2nd/3rd gen) are rejected by design. Target: Apple TV, AirPlay 2 TVs, and compatible displays. See [#27](https://github.com/Developer1010x/openplay/issues/27) |
 | Miracast / Wi-Fi Display | Sender only, **never verified against a real sink** | Cast to Miracast adapters and smart TVs; Wi-Fi Direct P2P supported on Linux. Wired end to end — RTSP M1–M7, a control channel held open for the cast, RTP/MPEG2-TS over UDP |
 | OpenPlay (WebRTC) | Sender and receiver, **untested between two machines** | Native protocol between two OpenPlay instances: mDNS discovery, TLS WebSocket signaling, a consent prompt on the receiver, then H.264 over `webrtcbin`. Both binaries drive it and loopback tests cover it in-process; no cross-machine report exists yet |
 

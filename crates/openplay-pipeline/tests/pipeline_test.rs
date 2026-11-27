@@ -124,3 +124,21 @@ fn pipeline_error_no_encoder_message() {
     let e = PipelineError::NoEncoder;
     assert!(!e.to_string().is_empty());
 }
+
+// ── AirPlaySenderPipeline ──────────────────────────────────────────────────────
+
+/// Building links every element, so this fails if the capture → videoconvert →
+/// videorate → capsfilter → encoder chain cannot be wired. Runtime caps
+/// negotiation needs a real capture source playing and is not covered here.
+#[test]
+#[cfg(target_os = "macos")]
+fn airplay_sender_pipeline_builds_and_links() {
+    gstreamer::init().unwrap();
+    if gstreamer::ElementFactory::find("x264enc").is_none() {
+        eprintln!("x264enc not available; skipping");
+        return;
+    }
+    let cfg = CaptureConfig::new(1280, 720, 30);
+    openplay_pipeline::AirPlaySenderPipeline::new(&cfg, EncoderType::X264, 4000)
+        .expect("AirPlay sender pipeline should build");
+}

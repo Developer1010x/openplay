@@ -1,7 +1,6 @@
 use std::net::SocketAddr;
 use std::sync::Arc;
 
-use tokio::net::TcpStream;
 use tokio::sync::{mpsc, Mutex};
 use tokio::time::{interval, Duration};
 use tracing::{error, info, warn};
@@ -253,7 +252,7 @@ async fn negotiate_with_auth(
     let device_name = params.device_name.as_str();
 
     // Step 1: Reconnect and GET /info to check device type (with proper AirPlay headers).
-    let mut stream = TcpStream::connect(receiver_addr)
+    let mut stream = http_session::connect(receiver_addr)
         .await
         .map_err(|e| AirPlayError::Connection(format!("Failed to connect: {e}")))?;
 

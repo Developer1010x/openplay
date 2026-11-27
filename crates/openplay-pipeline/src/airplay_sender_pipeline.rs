@@ -37,6 +37,19 @@ impl AirPlaySenderPipeline {
             capture.node_id,
         )?;
 
+        // Same reason as in `SenderPipeline`: a capture source offers whatever
+        // format and (often variable) rate the platform chose, and an encoder
+        // accepts few formats. Without `videoconvert` and `videorate` the
+        // framerate capsfilter below cannot be met and the source fails with
+        // `not-negotiated`.
+        let videoconvert = gst::ElementFactory::make("videoconvert")
+            .build()
+            .map_err(|e| PipelineError::MissingElement(format!("videoconvert: {e}")))?;
+
+        let videorate = gst::ElementFactory::make("videorate")
+            .build()
+            .map_err(|e| PipelineError::MissingElement(format!("videorate: {e}")))?;
+
         // Rate limiting capsfilter
         let capsfilter = gst::ElementFactory::make("capsfilter")
             .property(
@@ -110,6 +123,8 @@ impl AirPlaySenderPipeline {
         pipeline
             .add_many([
                 &src,
+                &videoconvert,
+                &videorate,
                 &capsfilter,
                 &video_queue,
                 &encoder,
@@ -121,6 +136,8 @@ impl AirPlaySenderPipeline {
 
         gst::Element::link_many([
             &src,
+            &videoconvert,
+            &videorate,
             &capsfilter,
             &video_queue,
             &encoder,

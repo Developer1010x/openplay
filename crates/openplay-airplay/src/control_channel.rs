@@ -24,6 +24,8 @@ use sha2::Sha512;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
+use crate::http_session::{IO_TIMEOUT, MAX_HTTP_BODY, MAX_HTTP_HEADERS};
+
 /// Largest plaintext one frame may carry, per the 2-byte length prefix.
 const MAX_FRAME: usize = 0xFFFF;
 
@@ -114,23 +116,43 @@ impl ControlChannel {
         Ok(plaintext)
     }
 
-    /// Sends a request and reads frames until a complete HTTP response is held.
+    /// Sends a request and reads frames until a complete HTTP response is
+    /// held, giving up after [`IO_TIMEOUT`].
     pub async fn request(&mut self, request: &[u8]) -> Result<Vec<u8>> {
         self.send(request).await?;
 
-        let mut buf = Vec::new();
-        loop {
-            buf.extend_from_slice(&self.recv().await?);
-
-            let Some(split) = find_header_end(&buf) else {
-                continue;
-            };
-            let want = content_length(&buf[..split]).unwrap_or(0);
-            if buf.len() - split >= want {
-                return Ok(buf);
+        let read = async {
+            let mut buf = Vec::new();
+            loop {
+                buf.extend_from_slice(&self.recv().await?);
+                if response_complete(&buf)? {
+                    return Ok(buf);
+                }
             }
-        }
+        };
+        tokio::time::timeout(IO_TIMEOUT, read)
+            .await
+            .map_err(|_| anyhow!("Receiver did not answer within {IO_TIMEOUT:?}"))?
     }
+}
+
+/// Whether `buf` holds a whole HTTP response, refusing one that could only
+/// complete past the size limits. Each frame is bounded, but a receiver can
+/// send frames forever, so the running total is what has to be capped.
+fn response_complete(buf: &[u8]) -> Result<bool> {
+    let Some(split) = find_header_end(buf) else {
+        if buf.len() > MAX_HTTP_HEADERS {
+            return Err(anyhow!("HTTP headers too large"));
+        }
+        return Ok(false);
+    };
+    let want = content_length(&buf[..split]).unwrap_or(0);
+    if want > MAX_HTTP_BODY {
+        return Err(anyhow!(
+            "HTTP body too large: Content-Length {want} exceeds {MAX_HTTP_BODY}"
+        ));
+    }
+    Ok(buf.len() - split >= want)
 }
 
 /// Derives one directional key and builds its cipher.
@@ -190,6 +212,21 @@ mod tests {
             .expand(READ_INFO, &mut b)
             .unwrap();
         assert_ne!(a, b);
+    }
+
+    #[test]
+    fn response_complete_waits_for_the_whole_body() {
+        assert!(!response_complete(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n").unwrap());
+        assert!(!response_complete(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nbo").unwrap());
+        assert!(response_complete(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nbody").unwrap());
+    }
+
+    #[test]
+    fn response_complete_refuses_oversized_responses() {
+        let huge = b"HTTP/1.1 200 OK\r\nContent-Length: 18446744073709551615\r\n\r\n";
+        assert!(response_complete(huge).is_err());
+        let endless_headers = vec![b'a'; MAX_HTTP_HEADERS + 1];
+        assert!(response_complete(&endless_headers).is_err());
     }
 
     #[test]

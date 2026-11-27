@@ -12,7 +12,7 @@ audio, even where the protocol layer advertises it — see
 |---|---|---|---|---|
 | OpenPlay | mDNS `_openplay._tcp` | TLS WebSocket signaling + consent prompt | WebRTC | Wired both ends, covered by loopback tests; never run between two machines |
 | Miracast | mDNS + Wi-Fi Direct | RTSP M1–M7, then a control channel held open | RTP/MPEG2-TS over UDP | Wired end to end; never verified against a real sink |
-| AirPlay | mDNS `_airplay._tcp` | HTTP/plist + HAP | Mirror stream (TCP) | Pairing unconfirmed against hardware; FairPlay not wired in and will not be |
+| AirPlay | mDNS `_airplay._tcp` | HTTP/plist + HAP | Mirror stream (TCP) | Pairing confirmed against a Mac; mirroring blocked there by FairPlay, which is not wired in and will not be |
 
 ---
 

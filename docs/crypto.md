@@ -11,8 +11,9 @@ Original report: issue #8 (closed). Hardware confirmation is tracked in issue #2
 
 | Component | Where | Status |
 |---|---|---|
-| HAP pair-setup (SRP-6a) | `airplay/srp.rs`, `hap_pairing.rs` | **Fixed**, untested against hardware |
-| HAP pair-verify | `airplay/hap_pairing.rs` | Implemented, unreachable until pairing is confirmed |
+| HAP pair-setup (SRP-6a) | `airplay/srp.rs`, `hap_pairing.rs` | **Fixed**, transient pairing confirmed against a Mac (AirTunes/950.7.1, issue #27) |
+| Encrypted control channel | `airplay/control_channel.rs` | Confirmed against the same Mac: an encrypted `GET /info` returns `200 OK` |
+| HAP pair-verify | `airplay/hap_pairing.rs` | Implemented, unused: transient pairing ends at M4 and has no pair-verify |
 | FairPlay | `airplay/fairplay.rs` | **Will not be implemented** (decision below), and not wired in — `fp_setup` has no callers |
 | TLS certificates | `openplay-crypto/certs.rs` | In use — the receiver generates one on first launch |
 | Signaling TLS config | `openplay-crypto/tls.rs` | In use both ends — fingerprint pinning, which is **not** peer authentication |
@@ -89,11 +90,14 @@ and continuing would derive a session key an attacker can predict.
 The private exponent was reduced from 2048 bits to 256. The old code called
 `random_bigint(256)` against a parameter named `bytes`.
 
-### Caveat: still unconfirmed against hardware
+### Confirmed against hardware: pairing yes, mirroring no
 
-**This has not been confirmed against physical Apple hardware.** The known
-blocker is removed; that is not the same as proven working. No test in this
-repository can substitute for a real receiver.
+Transient pair-setup and the encrypted control channel have been confirmed
+against a Mac running AirTunes/950.7.1 with AirPlay Receiver set to
+"Everyone" (issue #27). **Mirroring has not been seen working**: that Mac gates
+it behind FairPlay (`/fp-setup` 400, RTSP `SETUP` 455, `/stream` 404), and
+FairPlay will not be implemented. Confirming mirroring needs a receiver that
+implements it without FairPlay.
 
 There is a probe for exactly this:
 

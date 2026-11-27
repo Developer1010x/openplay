@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
+use std::time::Duration;
 
 use bytes::BytesMut;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -74,7 +75,7 @@ pub async fn negotiate(
     session_id: &str,
     device_name: &str,
 ) -> Result<NegotiatedStream, AirPlayError> {
-    let mut stream = TcpStream::connect(addr)
+    let mut stream = connect(addr)
         .await
         .map_err(|e| AirPlayError::Connection(format!("Failed to connect to {addr}: {e}")))?;
 
@@ -204,8 +205,44 @@ async fn post_stream(
     Ok(())
 }
 
-/// Reads an HTTP response (headers + body).
+/// Largest header block accepted from a receiver.
+pub(crate) const MAX_HTTP_HEADERS: usize = 64 * 1024;
+
+/// Largest body accepted from a receiver. The biggest legitimate answers are
+/// `/info` plists and pairing TLVs, a few KiB each. `Content-Length` comes off
+/// the wire from any device that advertises `_airplay`, so it is checked
+/// against this before anything is allocated for it.
+pub(crate) const MAX_HTTP_BODY: usize = 1024 * 1024;
+
+/// How long a receiver gets to accept a connection or to finish one response.
+/// Without it a receiver that goes silent hangs the cast, and Stop with it.
+#[cfg(not(test))]
+pub(crate) const IO_TIMEOUT: Duration = Duration::from_secs(10);
+#[cfg(test)]
+pub(crate) const IO_TIMEOUT: Duration = Duration::from_millis(300);
+
+/// `TcpStream::connect`, giving up after [`IO_TIMEOUT`].
+pub(crate) async fn connect(addr: SocketAddr) -> std::io::Result<TcpStream> {
+    tokio::time::timeout(IO_TIMEOUT, TcpStream::connect(addr))
+        .await
+        .map_err(|_| {
+            std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                format!("{addr} did not accept within {IO_TIMEOUT:?}"),
+            )
+        })?
+}
+
+/// Reads an HTTP response (headers + body), giving up after [`IO_TIMEOUT`].
 async fn read_http_response(stream: &mut TcpStream) -> Result<(String, Vec<u8>), AirPlayError> {
+    tokio::time::timeout(IO_TIMEOUT, read_http_response_untimed(stream))
+        .await
+        .map_err(|_| AirPlayError::Http(format!("Receiver did not answer within {IO_TIMEOUT:?}")))?
+}
+
+async fn read_http_response_untimed(
+    stream: &mut TcpStream,
+) -> Result<(String, Vec<u8>), AirPlayError> {
     let mut buf = BytesMut::with_capacity(4096);
 
     // Read until we find \r\n\r\n
@@ -224,7 +261,7 @@ async fn read_http_response(stream: &mut TcpStream) -> Result<(String, Vec<u8>),
             break pos;
         }
 
-        if buf.len() > 64 * 1024 {
+        if buf.len() > MAX_HTTP_HEADERS {
             return Err(AirPlayError::Http("HTTP headers too large".to_string()));
         }
     };
@@ -233,6 +270,11 @@ async fn read_http_response(stream: &mut TcpStream) -> Result<(String, Vec<u8>),
 
     // Parse Content-Length
     let content_length = parse_content_length(&headers).unwrap_or(0);
+    if content_length > MAX_HTTP_BODY {
+        return Err(AirPlayError::Http(format!(
+            "HTTP body too large: Content-Length {content_length} exceeds {MAX_HTTP_BODY}"
+        )));
+    }
 
     // Body starts after \r\n\r\n
     let body_start = header_end + 4;
@@ -465,8 +507,46 @@ pub async fn post_stream_on(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// A connected client stream whose peer writes `response` and then holds
+    /// the connection open, the way a stalling receiver would.
+    pub(crate) async fn stream_answering(response: &'static [u8]) -> TcpStream {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut peer, _) = listener.accept().await.unwrap();
+            peer.write_all(response).await.unwrap();
+            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+        });
+        TcpStream::connect(addr).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_huge_content_length_is_refused_before_allocating() {
+        let mut stream =
+            stream_answering(b"HTTP/1.1 200 OK\r\nContent-Length: 18446744073709551615\r\n\r\n")
+                .await;
+        let err = read_http_response(&mut stream).await.unwrap_err();
+        assert!(err.to_string().contains("too large"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn a_silent_receiver_times_out() {
+        let mut stream = stream_answering(b"").await;
+        let err = read_http_response(&mut stream).await.unwrap_err();
+        assert!(err.to_string().contains("did not answer"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn a_body_within_the_limit_is_read_whole() {
+        let mut stream =
+            stream_answering(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello").await;
+        let (headers, body) = read_http_response(&mut stream).await.unwrap();
+        assert!(headers.starts_with("HTTP/1.1 200"));
+        assert_eq!(body, b"hello");
+    }
 
     /// Everything before the blank line that ends the headers.
     fn header_block(request: &[u8]) -> String {

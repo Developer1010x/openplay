@@ -32,6 +32,7 @@ use tokio::net::TcpStream;
 use tracing::{debug, info};
 use x25519_dalek::{EphemeralSecret, PublicKey as X25519PublicKey};
 
+use crate::http_session::{connect, IO_TIMEOUT, MAX_HTTP_BODY, MAX_HTTP_HEADERS};
 use crate::srp;
 use crate::tlv8;
 
@@ -172,7 +173,7 @@ async fn pair_setup_srp(
     pin: &str,
     transient: bool,
 ) -> anyhow::Result<(TcpStream, Vec<u8>)> {
-    let mut stream = TcpStream::connect(addr).await?;
+    let mut stream = connect(addr).await?;
     info!(%addr, transient, "Starting HAP pair-setup");
 
     // M1: Client → Server: State=1, Method=PairSetup, [Flags=Transient]
@@ -368,7 +369,7 @@ pub async fn pair_verify(
     addr: SocketAddr,
     paired: &PairedDevice,
 ) -> anyhow::Result<(TcpStream, PairVerifyResult)> {
-    let mut stream = TcpStream::connect(addr).await?;
+    let mut stream = connect(addr).await?;
     info!(%addr, "Starting HAP pair-verify");
 
     // Generate ephemeral X25519 key pair
@@ -582,7 +583,14 @@ async fn send_post(
     Ok(())
 }
 
+/// Reads one HTTP response body, giving up after [`IO_TIMEOUT`].
 async fn recv_response(stream: &mut TcpStream) -> anyhow::Result<Vec<u8>> {
+    tokio::time::timeout(IO_TIMEOUT, recv_response_untimed(stream))
+        .await
+        .map_err(|_| anyhow::anyhow!("Receiver did not answer within {IO_TIMEOUT:?}"))?
+}
+
+async fn recv_response_untimed(stream: &mut TcpStream) -> anyhow::Result<Vec<u8>> {
     let mut buf = vec![0u8; 8192];
     let mut total = 0;
 
@@ -609,6 +617,11 @@ async fn recv_response(stream: &mut TcpStream) -> anyhow::Result<Vec<u8>> {
             check_http_status(&header_str)?;
 
             let content_length = parse_content_length(&header_str).unwrap_or(0);
+            if content_length > MAX_HTTP_BODY {
+                return Err(anyhow::anyhow!(
+                    "HTTP body too large: Content-Length {content_length} exceeds {MAX_HTTP_BODY}"
+                ));
+            }
             let body_start = header_end + 4; // after \r\n\r\n
             let body_received = total - body_start;
 
@@ -630,6 +643,9 @@ async fn recv_response(stream: &mut TcpStream) -> anyhow::Result<Vec<u8>> {
             return Ok(buf[body_start..body_start + content_length].to_vec());
         }
 
+        if total > MAX_HTTP_HEADERS {
+            return Err(anyhow::anyhow!("HTTP headers too large"));
+        }
         if total >= buf.len() {
             buf.resize(buf.len() * 2, 0);
         }
@@ -894,6 +910,32 @@ pub fn list_paired_devices(conn: &rusqlite::Connection) -> anyhow::Result<Vec<St
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::http_session::tests::stream_answering;
+
+    #[tokio::test]
+    async fn a_huge_content_length_is_refused_before_allocating() {
+        let mut stream =
+            stream_answering(b"HTTP/1.1 200 OK\r\nContent-Length: 18446744073709551615\r\n\r\n")
+                .await;
+        let err = recv_response(&mut stream).await.unwrap_err();
+        assert!(err.to_string().contains("too large"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn a_silent_receiver_times_out() {
+        let mut stream = stream_answering(b"").await;
+        let err = recv_response(&mut stream).await.unwrap_err();
+        assert!(err.to_string().contains("did not answer"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn endless_headers_are_refused() {
+        // Header bytes with no terminating blank line, past the header limit.
+        static ENDLESS: [u8; 128 * 1024] = [b'a'; 128 * 1024];
+        let mut stream = stream_answering(&ENDLESS).await;
+        let err = recv_response(&mut stream).await.unwrap_err();
+        assert!(err.to_string().contains("too large"), "{err}");
+    }
 
     #[test]
     fn http_status_accepts_2xx() {
