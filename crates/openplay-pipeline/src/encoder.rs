@@ -218,7 +218,8 @@ pub fn configure_encoder(encoder: &gst::Element, encoder_type: EncoderType, bitr
         }
         EncoderType::VtH264 => {
             // VideoToolbox (macOS)
-            encoder.set_property("bitrate", bitrate_kbps * 1000); // VT uses bits/s
+            // kbit/s, like `bitrate_kbps` (`gst-inspect-1.0 vtenc_h264`).
+            encoder.set_property("bitrate", bitrate_kbps);
             encoder.set_property("max-keyframe-interval", 60i32);
             encoder.set_property("realtime", true);
             encoder.set_property("allow-frame-reordering", false);
@@ -338,5 +339,20 @@ mod tests {
         assert!(EncoderType::VtH264.is_hardware());
         assert!(EncoderType::MfH264.is_hardware());
         assert!(!EncoderType::X264.is_hardware());
+    }
+
+    /// `vtenc_h264`'s `bitrate` is in kbit/s (`gst-inspect-1.0 vtenc_h264`:
+    /// "Target video bitrate in kbps"), the same unit as `bitrate_kbps`. A
+    /// conversion to bit/s here once asked VideoToolbox for 6 Gbit/s.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn vtenc_bitrate_is_set_in_kbps() {
+        gst::init().unwrap();
+        let Ok(encoder) = gst::ElementFactory::make("vtenc_h264").build() else {
+            eprintln!("vtenc_h264 not available; skipping");
+            return;
+        };
+        configure_encoder(&encoder, EncoderType::VtH264, 6000);
+        assert_eq!(encoder.property::<u32>("bitrate"), 6000);
     }
 }
